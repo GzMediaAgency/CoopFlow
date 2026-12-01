@@ -156,7 +156,18 @@
     "cancel": "إلغاء",
     "prev": "السابق",
     "next": "التالي",
-    "pageOf": "الصفحة {page} من {pages}"
+    "pageOf": "الصفحة {page} من {pages}",
+    "month": "الشهر",
+    "allMonths": "كل الأشهر",
+    "exportPdf": "تصدير PDF",
+    "savePdf": "حفظ كملف PDF / طباعة",
+    "back": "رجوع",
+    "period": "الفترة",
+    "generatedOn": "حُرر في",
+    "pdfTotalRows": "العناصر",
+    "pdfTotal": "المجموع",
+    "pdfPaid": "المؤدى",
+    "pdfFilter": "التصفية"
   },
   "validation": {
     "required": "هذا الحقل إجباري.",
@@ -430,7 +441,9 @@
       "available": "متاح",
       "minmax": "أدنى / أقصى",
       "value": "القيمة",
-      "state": "الحالة"
+      "state": "الحالة",
+      "monthIn": "الوارد (الشهر)",
+      "monthOut": "الصادر (الشهر)"
     },
     "newMovement": "+ إضافة حركة",
     "allProducts": "كل المنتجات",

@@ -3,27 +3,43 @@ import type { requireUser } from "@/lib/auth/session";
 import type { ProductionInput } from "@/schemas/production";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/errors";
+import { distinctMonths, monthRange } from "@/lib/month";
 import { applyMovement } from "./stock";
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
 export const PAGE_SIZE = 20;
-export type ProductionFilters = { q?: string; productId?: string; page?: number };
+export type ProductionFilters = { q?: string; productId?: string; month?: string; page?: number };
+
+function productionWhere(f: ProductionFilters): Prisma.ProductionRecordWhereInput {
+  const range = monthRange(f.month);
+  return {
+    ...(f.productId ? { productId: f.productId } : {}),
+    ...(range ? { producedAt: { gte: range.from, lt: range.to } } : {}),
+    ...(f.q ? { OR: [{ batch: { batchNumber: { contains: f.q, mode: "insensitive" } } }, { product: { name: { contains: f.q, mode: "insensitive" } } }] } : {}),
+  };
+}
 
 export async function listProductions(ctx: Ctx, f: ProductionFilters) {
   const page = Math.max(1, f.page ?? 1);
-  const where: Prisma.ProductionRecordWhereInput = {
-    ...(f.productId ? { productId: f.productId } : {}),
-    ...(f.q ? { OR: [{ batch: { batchNumber: { contains: f.q, mode: "insensitive" } } }, { product: { name: { contains: f.q, mode: "insensitive" } } }] } : {}),
-  };
-  const [items, count, total, products] = await Promise.all([
+  const where = productionWhere(f);
+  const [items, count, total, products, dates] = await Promise.all([
     ctx.db.productionRecord.findMany({ where, orderBy: { producedAt: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE,
       include: { product: { select: { name: true } }, member: { select: { firstName: true, lastName: true } }, batch: { select: { batchNumber: true } } } }),
     ctx.db.productionRecord.count({ where }),
     ctx.db.productionRecord.count(),
     ctx.db.product.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    ctx.db.productionRecord.findMany({ select: { producedAt: true }, distinct: ["producedAt"], orderBy: { producedAt: "desc" }, take: 500 }),
   ]);
-  return { items, count, hasAny: total > 0, products, page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
+  return { items, count, hasAny: total > 0, products, months: distinctMonths(dates.map((d) => d.producedAt)), page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
 }
+
+export const exportProductions = (ctx: Ctx, f: ProductionFilters) =>
+  ctx.db.productionRecord.findMany({
+    where: productionWhere(f),
+    orderBy: { producedAt: "desc" },
+    take: 5000,
+    include: { product: { select: { name: true } }, member: { select: { firstName: true, lastName: true } }, batch: { select: { batchNumber: true } } },
+  });
 
 export const getProduction = (ctx: Ctx, id: string) =>
   ctx.db.productionRecord.findFirst({

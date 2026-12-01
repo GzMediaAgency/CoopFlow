@@ -1,8 +1,9 @@
-import type { OrderStatus } from "@prisma/client";
+import type { OrderStatus, Prisma } from "@prisma/client";
 import type { requireUser } from "@/lib/auth/session";
 import type { OrderInput } from "@/schemas/sales";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/errors";
+import { distinctMonths, monthRange } from "@/lib/month";
 import { lineTotal, totals } from "@/lib/totals";
 import { asMailer, emailOrderConfirmation } from "./email";
 import { completeSale, resolveLines } from "./sales";
@@ -10,6 +11,7 @@ import type { Tx } from "./stock";
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
 export const PAGE_SIZE = 25;
+export type OrderFilters = { q?: string; status?: OrderStatus; month?: string; page?: number };
 
 export const FLOW: Record<OrderStatus, OrderStatus[]> = {
   DRAFT: ["NEW", "CANCELLED"], NEW: ["CONFIRMED", "CANCELLED"], CONFIRMED: ["PREPARING", "CANCELLED"], PREPARING: ["READY", "CANCELLED"],
@@ -17,16 +19,35 @@ export const FLOW: Record<OrderStatus, OrderStatus[]> = {
 };
 const RESERVED = new Set<OrderStatus>(["CONFIRMED", "PREPARING", "READY", "SHIPPED"]); // statuts où le stock est réservé
 
-export async function listOrders(ctx: Ctx, f: { q?: string; status?: OrderStatus; page?: number }) {
-  const page = Math.max(1, f.page ?? 1);
-  const where = { deletedAt: null, ...(f.status ? { status: f.status } : {}),
-    ...(f.q ? { OR: [{ number: { contains: f.q, mode: "insensitive" as const } }, { customer: { name: { contains: f.q, mode: "insensitive" as const } } }] } : {}) };
-  const [items, count, total] = await Promise.all([
-    ctx.db.order.findMany({ where, orderBy: { orderedAt: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE, include: { customer: { select: { name: true } } } }),
-    ctx.db.order.count({ where }), ctx.db.order.count({ where: { deletedAt: null } }),
-  ]);
-  return { items, count, hasAny: total > 0, page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
+function orderWhere(f: OrderFilters): Prisma.OrderWhereInput {
+  const range = monthRange(f.month);
+  return {
+    deletedAt: null,
+    ...(f.status ? { status: f.status } : {}),
+    ...(range ? { orderedAt: { gte: range.from, lt: range.to } } : {}),
+    ...(f.q ? { OR: [{ number: { contains: f.q, mode: "insensitive" } }, { customer: { name: { contains: f.q, mode: "insensitive" } } }] } : {}),
+  };
 }
+
+export async function listOrders(ctx: Ctx, f: OrderFilters) {
+  const page = Math.max(1, f.page ?? 1);
+  const where = orderWhere(f);
+  const [items, count, total, dates] = await Promise.all([
+    ctx.db.order.findMany({ where, orderBy: { orderedAt: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE, include: { customer: { select: { name: true } } } }),
+    ctx.db.order.count({ where }),
+    ctx.db.order.count({ where: { deletedAt: null } }),
+    ctx.db.order.findMany({ where: { deletedAt: null }, select: { orderedAt: true }, orderBy: { orderedAt: "desc" }, take: 500 }),
+  ]);
+  return { items, count, hasAny: total > 0, months: distinctMonths(dates.map((d) => d.orderedAt)), page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
+}
+
+export const exportOrders = (ctx: Ctx, f: OrderFilters) =>
+  ctx.db.order.findMany({
+    where: orderWhere(f),
+    orderBy: { orderedAt: "desc" },
+    take: 5000,
+    include: { customer: { select: { name: true } } },
+  });
 
 export const getOrder = (ctx: Ctx, id: string) =>
   ctx.db.order.findFirst({ where: { id, deletedAt: null }, include: {

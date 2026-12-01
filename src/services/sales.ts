@@ -1,14 +1,16 @@
-import type { PaymentMethod } from "@prisma/client";
+import type { PaymentMethod, Prisma } from "@prisma/client";
 import type { requireUser } from "@/lib/auth/session";
 import type { SaleInput } from "@/schemas/sales";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/errors";
+import { distinctMonths, monthRange } from "@/lib/month";
 import { lineTotal, totals } from "@/lib/totals";
 import { recordPayment } from "./payments";
 import { applyOutFifo, type Tx } from "./stock";
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
 export const PAGE_SIZE = 25;
+export type SaleFilters = { q?: string; month?: string; page?: number };
 export type SaleLine = { productId: string; name: string; quantity: number; unitPrice: number; discount: number; vatRate: number };
 const pad = (n: number) => String(n).padStart(3, "0");
 
@@ -73,12 +75,32 @@ export async function createSale(ctx: Ctx, input: SaleInput) {
   throw new DomainError("numberTaken");
 }
 
-export async function listSales(ctx: Ctx, f: { q?: string; page?: number }) {
+function saleWhere(f: SaleFilters): Prisma.SaleWhereInput {
+  const range = monthRange(f.month);
+  return {
+    status: "COMPLETED",
+    deletedAt: null,
+    ...(range ? { soldAt: { gte: range.from, lt: range.to } } : {}),
+    ...(f.q ? { OR: [{ number: { contains: f.q, mode: "insensitive" } }, { customer: { name: { contains: f.q, mode: "insensitive" } } }] } : {}),
+  };
+}
+
+export async function listSales(ctx: Ctx, f: SaleFilters) {
   const page = Math.max(1, f.page ?? 1);
-  const where = { status: "COMPLETED" as const, deletedAt: null, ...(f.q ? { OR: [{ number: { contains: f.q, mode: "insensitive" as const } }, { customer: { name: { contains: f.q, mode: "insensitive" as const } } }] } : {}) };
-  const [items, count] = await Promise.all([
+  const where = saleWhere(f);
+  const [items, count, total, dates] = await Promise.all([
     ctx.db.sale.findMany({ where, orderBy: { soldAt: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE, include: { customer: { select: { name: true } }, invoices: { select: { id: true, number: true }, take: 1 } } }),
     ctx.db.sale.count({ where }),
+    ctx.db.sale.count({ where: { status: "COMPLETED", deletedAt: null } }),
+    ctx.db.sale.findMany({ where: { status: "COMPLETED", deletedAt: null }, select: { soldAt: true }, orderBy: { soldAt: "desc" }, take: 500 }),
   ]);
-  return { items, count, page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
+  return { items, count, hasAny: total > 0, months: distinctMonths(dates.map((d) => d.soldAt)), page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
 }
+
+export const exportSales = (ctx: Ctx, f: SaleFilters) =>
+  ctx.db.sale.findMany({
+    where: saleWhere(f),
+    orderBy: { soldAt: "desc" },
+    take: 5000,
+    include: { customer: { select: { name: true } }, invoices: { select: { id: true, number: true }, take: 1 } },
+  });

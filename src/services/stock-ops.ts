@@ -4,6 +4,7 @@ import type { MovementInput } from "@/schemas/stock";
 import { IN_TYPES } from "@/schemas/stock";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/errors";
+import { distinctMonths, monthRange } from "@/lib/month";
 import { applyMovement, applyOutFifo } from "./stock";
 import { stockState } from "./products";
 
@@ -12,35 +13,91 @@ export const PAGE_SIZE = 25;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
 // ---------- vue d'ensemble ----------
-export async function stockOverview(ctx: Ctx, f: { q?: string; state?: "low" | "out" }) {
-  const products = await ctx.db.product.findMany({
-    where: { deletedAt: null, isActive: true, ...(f.q ? { OR: [{ name: { contains: f.q, mode: "insensitive" } }, { sku: { contains: f.q, mode: "insensitive" } }] } : {}) },
-    orderBy: { name: "asc" }, take: 500, include: { inventory: true },
-  });
+export async function stockOverview(ctx: Ctx, f: { q?: string; state?: "low" | "out"; month?: string }) {
+  const range = monthRange(f.month);
+  const soon = new Date(Date.now() + 30 * 864e5);
+
+  const [products, expiring, dates, movAgg] = await Promise.all([
+    ctx.db.product.findMany({
+      where: { deletedAt: null, isActive: true, ...(f.q ? { OR: [{ name: { contains: f.q, mode: "insensitive" } }, { sku: { contains: f.q, mode: "insensitive" } }] } : {}) },
+      orderBy: { name: "asc" }, take: 500, include: { inventory: true },
+    }),
+    ctx.db.productionBatch.findMany({ where: { remainingQty: { gt: 0 }, expiresAt: { lte: soon } }, orderBy: { expiresAt: "asc" }, take: 10, include: { product: { select: { name: true } } } }),
+    ctx.db.inventoryMovement.findMany({ select: { movedAt: true }, orderBy: { movedAt: "desc" }, take: 500 }),
+    range
+      ? ctx.db.inventoryMovement.groupBy({
+          by: ["productId", "direction"],
+          where: { movedAt: { gte: range.from, lt: range.to } },
+          _sum: { quantity: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const byProduct = new Map<string, { inQty: number; outQty: number }>();
+  for (const m of movAgg) {
+    const entry = byProduct.get(m.productId) ?? { inQty: 0, outQty: 0 };
+    const qty = Number(m._sum.quantity ?? 0);
+    if (m.direction === "IN") entry.inQty = r3(entry.inQty + qty);
+    else entry.outQty = r3(entry.outQty + qty);
+    byProduct.set(m.productId, entry);
+  }
+
   const rows = products.map((p) => {
     const qty = Number(p.inventory?.quantity ?? 0), reserved = Number(p.inventory?.reservedQty ?? 0), min = Number(p.stockMin);
-    return { id: p.id, name: p.name, sku: p.sku, unit: p.unit, qty, reserved, available: r3(qty - reserved), min, max: p.stockMax ? Number(p.stockMax) : null, value: qty * Number(p.purchasePrice), state: stockState(qty, min) };
+    const mov = byProduct.get(p.id);
+    return {
+      id: p.id, name: p.name, sku: p.sku, unit: p.unit, qty, reserved, available: r3(qty - reserved),
+      min, max: p.stockMax ? Number(p.stockMax) : null, value: qty * Number(p.purchasePrice), state: stockState(qty, min),
+      inQty: mov?.inQty ?? 0, outQty: mov?.outQty ?? 0,
+    };
   });
-  const soon = new Date(Date.now() + 30 * 864e5);
-  const expiring = await ctx.db.productionBatch.findMany({ where: { remainingQty: { gt: 0 }, expiresAt: { lte: soon } }, orderBy: { expiresAt: "asc" }, take: 10, include: { product: { select: { name: true } } } });
+
+  const filtered = f.state ? rows.filter((r) => r.state === f.state) : rows;
   return {
-    rows: f.state ? rows.filter((r) => r.state === f.state) : rows, expiring,
-    kpi: { value: rows.reduce((s, r) => s + r.value, 0), total: rows.length, low: rows.filter((r) => r.state === "low").length, out: rows.filter((r) => r.state === "out").length },
+    rows: filtered, expiring, months: distinctMonths(dates.map((d) => d.movedAt)), monthActive: !!range,
+    kpi: {
+      value: rows.reduce((s, r) => s + r.value, 0),
+      total: rows.length,
+      low: rows.filter((r) => r.state === "low").length,
+      out: rows.filter((r) => r.state === "out").length,
+      inTotal: r3(filtered.reduce((s, r) => s + r.inQty, 0)),
+      outTotal: r3(filtered.reduce((s, r) => s + r.outQty, 0)),
+    },
+  };
+}
+
+export type MovementFilters = { productId?: string; type?: string; month?: string; page?: number };
+
+function movementWhere(f: MovementFilters): Prisma.InventoryMovementWhereInput {
+  const range = monthRange(f.month);
+  return {
+    ...(f.productId ? { productId: f.productId } : {}),
+    ...(f.type ? { type: f.type as never } : {}),
+    ...(range ? { movedAt: { gte: range.from, lt: range.to } } : {}),
   };
 }
 
 // ---------- historique ----------
-export async function listMovements(ctx: Ctx, f: { productId?: string; type?: string; page?: number }) {
+export async function listMovements(ctx: Ctx, f: MovementFilters) {
   const page = Math.max(1, f.page ?? 1);
-  const where: Prisma.InventoryMovementWhereInput = { ...(f.productId ? { productId: f.productId } : {}), ...(f.type ? { type: f.type as never } : {}) };
-  const [items, count, products] = await Promise.all([
+  const where = movementWhere(f);
+  const [items, count, products, dates] = await Promise.all([
     ctx.db.inventoryMovement.findMany({ where, orderBy: [{ movedAt: "desc" }, { createdAt: "desc" }], skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE,
       include: { product: { select: { name: true, unit: true } }, batch: { select: { batchNumber: true } }, user: { select: { fullName: true } } } }),
     ctx.db.inventoryMovement.count({ where }),
     ctx.db.product.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    ctx.db.inventoryMovement.findMany({ select: { movedAt: true }, orderBy: { movedAt: "desc" }, take: 500 }),
   ]);
-  return { items, count, products, page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
+  return { items, count, products, months: distinctMonths(dates.map((d) => d.movedAt)), page, pages: Math.max(1, Math.ceil(count / PAGE_SIZE)) };
 }
+
+export const exportMovements = (ctx: Ctx, f: MovementFilters) =>
+  ctx.db.inventoryMovement.findMany({
+    where: movementWhere(f),
+    orderBy: [{ movedAt: "desc" }, { createdAt: "desc" }],
+    take: 5000,
+    include: { product: { select: { name: true, unit: true } }, batch: { select: { batchNumber: true } }, user: { select: { fullName: true } } },
+  });
 
 // ---------- mouvement manuel ----------
 export async function manualMovement(ctx: Ctx, input: MovementInput) {
@@ -60,7 +117,23 @@ export async function manualMovement(ctx: Ctx, input: MovementInput) {
 }
 
 // ---------- inventaire physique ----------
-export const listInventories = (ctx: Ctx) => ctx.db.inventoryCount.findMany({ orderBy: { countedAt: "desc" }, take: 50, include: { _count: { select: { lines: true } } } });
+export async function listInventories(ctx: Ctx, f: { month?: string } = {}) {
+  const range = monthRange(f.month);
+  return ctx.db.inventoryCount.findMany({
+    where: range ? { countedAt: { gte: range.from, lt: range.to } } : undefined,
+    orderBy: { countedAt: "desc" },
+    take: 500,
+    include: { _count: { select: { lines: true } } },
+  });
+}
+
+export async function listInventoryMeta(ctx: Ctx) {
+  const [total, dates] = await Promise.all([
+    ctx.db.inventoryCount.count(),
+    ctx.db.inventoryCount.findMany({ select: { countedAt: true }, orderBy: { countedAt: "desc" }, take: 500 }),
+  ]);
+  return { hasAny: total > 0, months: distinctMonths(dates.map((d) => d.countedAt)) };
+}
 
 export const getInventory = (ctx: Ctx, id: string) =>
   ctx.db.inventoryCount.findFirst({ where: { id }, include: { lines: { include: { product: { select: { name: true, sku: true, unit: true } } }, orderBy: { product: { name: "asc" } } } } });

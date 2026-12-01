@@ -156,7 +156,18 @@
     "cancel": "Annuler",
     "prev": "Précédent",
     "next": "Suivant",
-    "pageOf": "Page {page} sur {pages}"
+    "pageOf": "Page {page} sur {pages}",
+    "month": "Mois",
+    "allMonths": "Tous les mois",
+    "exportPdf": "Exporter PDF",
+    "savePdf": "Enregistrer en PDF / Imprimer",
+    "back": "Retour",
+    "period": "Période",
+    "generatedOn": "Édité le",
+    "pdfTotalRows": "Éléments",
+    "pdfTotal": "Total",
+    "pdfPaid": "Encaissé",
+    "pdfFilter": "Filtre"
   },
   "validation": {
     "required": "Ce champ est obligatoire.",
@@ -430,7 +441,9 @@
       "available": "Disponible",
       "minmax": "Min / Max",
       "value": "Valeur",
-      "state": "État"
+      "state": "État",
+      "monthIn": "Entrées (mois)",
+      "monthOut": "Sorties (mois)"
     },
     "newMovement": "+ Ajouter un mouvement",
     "allProducts": "Tous les produits",

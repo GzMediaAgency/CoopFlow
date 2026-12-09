@@ -63,7 +63,7 @@ const COPY = {
       alertText: "Export PDF mensuel prêt · Traçabilité QR activée",
     },
     benefitsEyebrow: "Pourquoi CoopFlow ?",
-    benefitsTitle: "Conçu pour simplifier la gestion des dirigeants de coopératives",
+    benefitsTitle: "Conçu pour simplifier la gestion quotidienne aux dirigeants de coopératives",
     benefitsSub:
       "Remplacez les cahiers papier et fichiers Excel dispersés par un outil fiable, pensé pour le terrain et conforme aux exigences réglementaires.",
     benefits: [

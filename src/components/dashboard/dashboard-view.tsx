@@ -9,13 +9,12 @@ const TINT = {
   canopy: "bg-canopy/10 text-canopy", argan: "bg-argan/25 text-gold-deep", sky: "bg-sky/10 text-sky", clay: "bg-clay/10 text-clay",
 } as const;
 
-export default async function Dashboard() {
+export async function DashboardView() {
   const t = await getTranslations(), locale = await getLocale();
   const ctx = await requirePermission("dashboard:read"), { db } = ctx;
-  await refreshOverdue(ctx); // les factures échues passent « En retard »
+  await refreshOverdue(ctx);
   const now = new Date(), monthStart = new Date(now.getFullYear(), now.getMonth(), 1), since = new Date(now.getFullYear(), now.getMonth() - 5, 1);
 
-  // Toutes ces requêtes sont automatiquement filtrées sur la coopérative de l'utilisateur.
   const [revenue, orders, products, members, invoices, sales, stock, recentOrders, recentPayments, overdue, lateContribs] = await Promise.all([
     db.sale.aggregate({ _sum: { total: true }, where: { soldAt: { gte: monthStart }, status: "COMPLETED" } }),
     db.order.count({ where: { orderedAt: { gte: monthStart }, status: { not: "CANCELLED" } } }),

@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { routing } from "@/i18n/routing";
 
 const intl = createIntlMiddleware(routing);
-const PUBLIC = ["/login", "/register", "/forgot-password", "/reset-password", "/p/", "/terms", "/privacy"];
+const PUBLIC = ["/login", "/register", "/forgot-password", "/reset-password", "/p/", "/terms", "/privacy", "/welcome"];
 
 export default async function middleware(req: NextRequest) {
   const res = intl(req);
@@ -28,7 +28,8 @@ export default async function middleware(req: NextRequest) {
 
     const locale = routing.locales.find((l) => req.nextUrl.pathname.startsWith(`/${l}`)) ?? routing.defaultLocale;
     const path = req.nextUrl.pathname.replace(new RegExp(`^/${locale}`), "") || "/";
-    if (!data?.user && !PUBLIC.some((p) => path.startsWith(p))) {
+    const isPublic = path === "/" || PUBLIC.some((p) => path.startsWith(p));
+    if (!data?.user && !isPublic) {
       return NextResponse.redirect(new URL(`/${locale}/login`, req.url));
     }
   } catch (e) {
